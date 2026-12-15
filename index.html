@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>ESATPilot 2.0 Départs</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#1f5f4a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Départs">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { height: 100%; }
+  body { margin: 0; min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 16px 24px;
+    background: #f3f6f4; color: #17352b; text-align: center; user-select: none; -webkit-user-select: none;
+    font-family: system-ui, -apple-system, Roboto, Arial, sans-serif; }
+  body.ok { background: #1f5f4a; color: #fff; }
+  body.erreur { background: #a1341f; color: #fff; }
+  body.attente { background: #7a4b00; color: #fff; }
+  main { width: 100%; max-width: 360px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; }
+  p { font-size: 18px; line-height: 1.4; margin: 0 0 18px; }
+  p.faux { color: #a1341f; font-weight: 700; }
+  p.note { font-size: 15px; margin: -6px 0 14px; color: #7a4b00; font-weight: 700; }
+  button { font: inherit; font-weight: 700; touch-action: manipulation; }
+  .large { width: 100%; min-height: 68px; border: 0; border-radius: 16px; font-size: 21px;
+    background: #1f5f4a; color: #fff; }
+  .large:disabled { background: #d5dfda; color: #4b635a; }
+  .erreur .large, .ok .large, .attente .large { background: #fff; color: #17352b; }
+  #code { width: 100%; min-height: 68px; margin-bottom: 18px; border: 2px solid #17352b; border-radius: 16px;
+    background: #fff; color: #17352b; font: inherit; font-size: 30px; font-weight: 700; text-align: center;
+    letter-spacing: 6px; text-transform: uppercase; user-select: text; -webkit-user-select: text; }
+  #boutonArrivee { margin-top: 12px; background: #fff; color: #1f5f4a; border: 2px solid #1f5f4a; }
+  #boutonArrivee:disabled { background: #eef2f0; color: #8aa096; border-color: #d5dfda; }
+  #refuser { margin-top: 14px; background: transparent; color: inherit; border: 2px solid currentColor; min-height: 56px; font-size: 19px; }
+  #points { display: flex; justify-content: center; gap: 18px; margin-bottom: 20px; }
+  #points span { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #17352b; }
+  #points span.plein { background: #17352b; }
+  #touches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+  #touches button { min-height: 60px; border: 1px solid #b3c8be; border-radius: 14px; background: #fff;
+    color: #17352b; font-size: 26px; }
+  #touches button:active { background: #dfe9e4; }
+  #touches .effacer { grid-column: 3; font-size: 17px; }
+  #touches .zero { grid-column: 2; }
+  #changer { margin-top: 22px; border: 0; background: none; color: #4b635a; font-size: 15px;
+    font-weight: 400; text-decoration: underline; min-height: 44px; padding: 0 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div aria-live="polite"><h1 id="titre"></h1><p id="texte"></p></div>
+  <p id="attente" class="note" hidden></p>
+  <input id="code" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" autocorrect="off"
+    spellcheck="false" aria-label="Code d'activation" hidden>
+  <div id="saisie" hidden>
+    <div id="points" role="img" aria-label="0 chiffre sur 4"><span></span><span></span><span></span><span></span></div>
+    <div id="touches">
+      <button>1</button><button>2</button><button>3</button>
+      <button>4</button><button>5</button><button>6</button>
+      <button>7</button><button>8</button><button>9</button>
+      <button class="zero">0</button><button class="effacer">Effacer</button>
+    </div>
+  </div>
+  <button id="bouton" class="large" hidden></button>
+  <button id="boutonArrivee" class="large" hidden>Valider mon arrivée</button>
+  <button id="refuser" class="large" hidden>Non, terminer</button>
+  <button id="changer" hidden>Ce n'est pas mon téléphone</button>
+</main>
+<script>
+  // Adresse du serveur (Google Apps Script)
+  var URL_SERVEUR = 'https://script.google.com/macros/s/AKfycbz0eFcwXo-JNcQ7AYOoDG1D1UT9A8VyDBgBoh_iZU29tARLXQSd9EGQZKKzTJfsuwRm/exec';
+  var CLE = 'esatpilot_departs_agent';
+  var CLE_FILE = 'esatpilot_departs_file';
+
+  var agent = null;          // { code, nom, s, h } une fois l'appli activée (s, h : empreinte du PIN pour le mode hors connexion)
+  var codeSaisi = '';        // code d'activation en cours de vérification
+  var pin = '';
+  var mode = '';             // 'activer' ou 'depart'
+  var saisieActive = false;
+  var envoiFile = false;
+
+  function el(id) { return document.getElementById(id); }
+  function lire() { try { return JSON.parse(localStorage.getItem(CLE)); } catch (e) { return null; } }
+  function ecrire(a) { try { if (a) localStorage.setItem(CLE, JSON.stringify(a)); else localStorage.removeItem(CLE); } catch (e) {} }
+  function lireFile() { try { return JSON.parse(localStorage.getItem(CLE_FILE)) || []; } catch (e) { return []; } }
+  function ecrireFile(f) { try { localStorage.setItem(CLE_FILE, JSON.stringify(f)); } catch (e) {} }
+  function uuid() {
+    return (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+      : 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+  function heureLocale(d) {
+    return d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ' à '
+      + String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  // Empreinte du PIN gardée sur le téléphone : elle sert uniquement à vérifier le PIN quand il n'y a pas de réseau.
+  function hacher(sel, p) {
+    if (!(window.crypto && crypto.subtle && window.TextEncoder)) return Promise.resolve('');
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(sel + ':' + p)).then(function (b) {
+      return Array.prototype.map.call(new Uint8Array(b), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    }).catch(function () { return ''; });
+  }
+  function memoriserPin(p) {
+    var sel = agent.s || uuid();
+    return hacher(sel, p).then(function (h) { if (h) { agent.s = sel; agent.h = h; ecrire(agent); } });
+  }
+
+  function afficher(classe, titre, texte, bouton, action, opts) {
+    opts = opts || {};
+    saisieActive = false;
+    document.body.className = classe;
+    el('titre').textContent = titre;
+    el('texte').textContent = texte || '';
+    el('texte').className = opts.faux ? 'faux' : '';
+    el('code').hidden = !opts.code;
+    el('saisie').hidden = true;
+    el('attente').hidden = true;
+    el('bouton').hidden = !bouton;
+    el('boutonArrivee').hidden = true;
+    el('refuser').hidden = true;
+    el('bouton').disabled = !!opts.inactif;
+    el('bouton').textContent = bouton || '';
+    el('bouton').onclick = action || null;
+    el('changer').hidden = !opts.changer;
+  }
+
+  /* ---------- Première ouverture : code d'activation ---------- */
+  function ecranCode(message) {
+    mode = 'activer'; pin = '';
+    afficher('', 'Activation', message || 'Tapez le code d\'activation donné par votre responsable.',
+      'Continuer', function () {
+        codeSaisi = el('code').value.trim().toUpperCase();
+        if (codeSaisi.length < 6) return;
+        ecranPin();
+      }, { code: true, inactif: true, faux: !!message });
+    el('code').value = '';
+    el('code').oninput = function () {
+      var v = el('code').value.replace(/\s/g, '');
+      el('code').value = v;
+      el('bouton').disabled = v.length < 6;
+    };
+  }
+
+  /* ---------- Saisie du PIN ---------- */
+  function libelleBouton() {
+    if (mode === 'activer') return 'Activer';
+    return 'Valider mon départ';
+  }
+  function ecranPin(erreur) {
+    pin = '';
+    afficher('', agent ? agent.nom : 'Code PIN', erreur || 'Tapez votre code PIN',
+      libelleBouton(), function () { envoyer('depart'); }, { faux: !!erreur, changer: mode === 'depart' });
+    el('saisie').hidden = false;
+    el('boutonArrivee').hidden = mode !== 'depart';
+    saisieActive = true;
+    majPoints();
+    majAttente();
+  }
+  function majPoints() {
+    var pts = el('points').children;
+    for (var i = 0; i < 4; i++) pts[i].className = i < pin.length ? 'plein' : '';
+    el('points').setAttribute('aria-label', pin.length + ' chiffre(s) sur 4');
+    el('bouton').disabled = pin.length < 4;
+    el('boutonArrivee').disabled = pin.length < 4;
+  }
+  function majAttente() {
+    var n = lireFile().length;
+    el('attente').hidden = !(saisieActive && n > 0);
+    el('attente').textContent = n + (n > 1 ? ' enregistrements attendent' : ' enregistrement attend') + ' d\'être envoyé' + (n > 1 ? 's' : '') + ' (pas de réseau).';
+  }
+  el('touches').onclick = function (e) {
+    var t = e.target;
+    if (t.tagName !== 'BUTTON') return;
+    if (t.className === 'effacer') pin = pin.slice(0, -1);
+    else if (pin.length < 4) pin += t.textContent;
+    majPoints();
+  };
+  el('boutonArrivee').onclick = function () { envoyer('arrivee'); };
+
+  /* ---------- Échange avec le serveur ---------- */
+  function appeler(donnees, ok, echec) {
+    var fin = false, ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var delai = setTimeout(function () { if (fin) return; fin = true; if (ctl) ctl.abort(); echec(); }, 25000);
+    // text/plain évite la requête préalable que Google Apps Script refuse
+    fetch(URL_SERVEUR, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(donnees), redirect: 'follow', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { return r.json(); })
+      .then(function (r) { if (fin) return; fin = true; clearTimeout(delai); ok(r); })
+      .catch(function () { if (fin) return; fin = true; clearTimeout(delai); echec(); });
+  }
+
+  function envoyer(typeDemande) {
+    if (pin.length < 4) return;
+    var p = pin;
+    if (mode === 'activer') { activer(p); return; }
+    var type = typeDemande === 'arrivee' ? 'arrivee' : 'depart';
+    var ev = { id: uuid(), type: type, tel: Date.now() };
+    afficher('', 'Envoi en cours', 'Ne fermez pas l\'application.');
+    appeler({ action: 'pointage', code: agent.code, pin: p, type: type, id: ev.id }, function (r) {
+      if (!r.ok && r.pin) { ecranPin(r.message); return; }
+      pin = '';
+      if (!r.ok && r.inconnu) { agent = null; ecrire(null); ecranCode(r.message); return; }
+      if (!r.ok) { afficher('erreur', 'Non envoyé', r.message, 'OK', function () { ecranPin(); }); return; }
+      memoriserPin(p);
+      var mot = type === 'arrivee' ? 'Arrivée' : 'Départ';
+      var signale = type === 'arrivee' ? 'signalée' : 'signalé';
+      if (!r.mailEnvoye) {
+        afficher('erreur', mot + ' noté, mail non parti', 'Enregistré ' + r.quand + '. Prévenez votre responsable.', 'OK', function () { ecranPin(); });
+      } else if (r.proposition && r.proposition.question) {
+        proposer(mot + ' ' + signale, agent.nom + ', ' + r.quand + '. ' + r.proposition.question, ev, p);
+      } else {
+        afficher('ok', r.deja ? mot + ' déjà ' + signale : mot + ' ' + signale, agent.nom + ', ' + r.quand, 'Terminer', function () { ecranPin(); });
+      }
+      vider();
+    }, function () { horsLigne(ev, p); });
+  }
+
+  /* ---------- Proposition : déclarer l'écart dans ESATPilot Absences ---------- */
+  function proposer(titre, texte, ev, p) {
+    afficher('ok', titre, texte, 'Oui, déclarer', function () {
+      afficher('', 'Envoi en cours', 'Ne fermez pas l\'application.');
+      appeler({ action: 'declarer', code: agent.code, pin: p, id: ev.id }, function (r) {
+        if (!r.ok && r.pin) { ecranPin(r.message); return; }
+        if (!r.ok) { afficher('erreur', 'Demande non envoyée', r.message, 'OK', function () { ecranPin(); }); return; }
+        afficher('ok', r.deja ? 'Déjà envoyée' : 'Demande envoyée', r.message, 'Terminer', function () { ecranPin(); });
+      }, function () {
+        afficher('erreur', 'Pas de connexion', 'La demande n\'a pas été envoyée. Faites-la dans l\'application Absences.', 'OK', function () { ecranPin(); });
+      });
+    });
+    el('refuser').hidden = false;
+    el('refuser').onclick = function () { ecranPin(); };
+  }
+
+  function activer(p) {
+    afficher('', 'Activation en cours', 'Ne fermez pas l\'application.');
+    appeler({ action: 'activer', code: codeSaisi, pin: p }, function (r) {
+      if (!r.ok && r.pin) { ecranPin(r.message); return; }
+      pin = '';
+      if (!r.ok) { ecranCode(r.message); return; }
+      agent = { code: codeSaisi, nom: r.nom }; ecrire(agent); mode = 'depart';
+      memoriserPin(p);
+      afficher('ok', 'Application activée', r.nom, 'Continuer', function () { ecranPin(); });
+    }, function () {
+      afficher('erreur', 'Pas de connexion', 'Vérifiez internet puis réessayez. Rien n\'a été envoyé.', 'Réessayer', function () { ecranPin(); });
+    });
+  }
+
+  /* ---------- Pas de réseau : on garde l'heure sur le téléphone puis on l'envoie plus tard ---------- */
+  function horsLigne(ev, p) {
+    var mot = ev.type === 'arrivee' ? 'Arrivée' : 'Départ';
+    if (!agent.h) {
+      afficher('erreur', 'Pas de connexion', 'Vérifiez internet puis réessayez. Rien n\'a été envoyé.', 'Réessayer', function () { ecranPin(); });
+      return;
+    }
+    hacher(agent.s, p).then(function (h) {
+      if (h !== agent.h) { ecranPin('Code incorrect.'); return; }
+      var f = lireFile();
+      f.push({ id: ev.id, type: ev.type, tel: ev.tel, pin: p, code: agent.code });
+      ecrireFile(f);
+      afficher('attente', mot + (ev.type === 'arrivee' ? ' enregistrée' : ' enregistré') + ' sur ce téléphone',
+        'Il est ' + heureLocale(new Date(ev.tel)) + '. Pas de réseau pour le moment : l\'envoi se fera tout seul dès que le réseau revient, application ouverte. Sinon, rouvrez-la plus tard.',
+        'OK', function () { ecranPin(); });
+    });
+  }
+
+  function vider() {
+    if (envoiFile) return;
+    var f = lireFile();
+    if (!f.length) { majAttente(); return; }
+    envoiFile = true;
+    var ev = f[0];
+    appeler({ action: 'pointage', code: ev.code, pin: ev.pin, type: ev.type, id: ev.id, tel: ev.tel }, function (r) {
+      envoiFile = false;
+      if (!r.ok && r.pin) { majAttente(); return; }   // PIN refusé : on garde l'enregistrement et on s'arrête
+      ecrireFile(lireFile().filter(function (x) { return x.id !== ev.id; }));
+      majAttente();
+      vider();
+    }, function () { envoiFile = false; majAttente(); });
+  }
+
+  /* ---------- Changer d'agent (téléphone prêté ou changé) ---------- */
+  el('changer').onclick = function () {
+    afficher('', 'Ce n\'est pas votre téléphone ?', 'L\'application oubliera ' + agent.nom + '. Il faudra un nouveau code d\'activation.',
+      'Oui, oublier', function () { agent = null; ecrire(null); ecrireFile([]); ecranCode(); });
+    el('changer').hidden = false;
+    el('changer').textContent = 'Non, revenir';
+    el('changer').onclick = function () { el('changer').textContent = 'Ce n\'est pas mon téléphone'; location.reload(); };
+  };
+
+  /* ---------- Démarrage ---------- */
+  document.addEventListener('visibilitychange', function () {
+    // Appli quittée pendant la saisie du PIN : on efface ce qui a été tapé.
+    if (document.hidden && saisieActive) ecranPin();
+    if (!document.hidden) vider();
+  });
+  window.addEventListener('online', vider);
+  setInterval(vider, 60000);
+
+  // Version web (iPhone) : permet l'ouverture sans réseau. Inutile dans l'APK Android.
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !window.Capacitor) {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
+
+  agent = lire();
+  if (agent && agent.code && agent.nom) { mode = 'depart'; ecranPin(); vider(); }
+  else { agent = null; ecranCode(); }
+</script>
+</body>
+</html>
